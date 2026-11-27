@@ -9,11 +9,16 @@
 ##############################################################################
 """Unit tests for the gerrit REST helpers."""
 
+import json
 import urllib.error
 from configparser import NoSectionError
+from typing import Any
+
+import pytest
 
 import gerrit_to_platform.gerrit  # type: ignore
 from gerrit_to_platform.gerrit import (  # type: ignore
+    get_merged_patchset,
     get_rest_base_url,
     is_change_readable,
     is_visibility_check_enabled,
@@ -21,6 +26,22 @@ from gerrit_to_platform.gerrit import (  # type: ignore
 
 CHANGE_URL = "https://gerrit.example.org/r/c/example/project/+/46421"
 CHANGE_NUMBER = "46421"
+
+# Three patch sets of one change, keyed by revision as Gerrit returns
+# them.  MERGED is patch set 2; the change's current revision is 3.
+FIRST = "1111111111111111111111111111111111111111"
+MERGED = "2222222222222222222222222222222222222222"
+CURRENT = "3333333333333333333333333333333333333333"
+UNKNOWN = "9999999999999999999999999999999999999999"
+CHANGE_DETAIL = {
+    "_number": int(CHANGE_NUMBER),
+    "current_revision": CURRENT,
+    "revisions": {
+        FIRST: {"_number": 1},
+        MERGED: {"_number": 2},
+        CURRENT: {"_number": 3},
+    },
+}
 
 
 def _http_error(code: int) -> urllib.error.HTTPError:
@@ -193,6 +214,139 @@ def test_is_change_readable_disabled_skips_probe(mocker):
     urlopen.assert_not_called()
 
 
+def _reply(mocker, body: bytes):
+    """Patch urlopen to answer with ``body``; return the mock."""
+    reply = mocker.MagicMock()
+    reply.__enter__.return_value.read.return_value = body
+    return mocker.patch(
+        "gerrit_to_platform.gerrit.urllib.request.urlopen",
+        return_value=reply,
+    )
+
+
+def _gerrit_json(document: Any) -> bytes:
+    """Encode a document as Gerrit does, behind its XSSI guard line."""
+    return (")]}'\n" + json.dumps(document)).encode("utf-8")
+
+
+def test_get_merged_patchset_matches_commit(mocker):
+    """The patch set whose revision is the merged commit wins."""
+    urlopen = _reply(mocker, _gerrit_json(CHANGE_DETAIL))
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, MERGED) == "2"
+    request = urlopen.call_args[0][0]
+    assert (
+        request.full_url == "https://gerrit.example.org/r/changes/46421?o=ALL_REVISIONS"
+    )
+    assert request.get_header("User-agent") == gerrit_to_platform.gerrit.USER_AGENT
+
+
+def test_get_merged_patchset_falls_back_to_current_revision(mocker):
+    """A commit that is no revision of the change reports the current one."""
+    _reply(mocker, _gerrit_json(CHANGE_DETAIL))
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, UNKNOWN) == "3"
+
+
+def test_get_merged_patchset_without_xssi_prefix(mocker):
+    """A response lacking the guard line still parses."""
+    _reply(mocker, json.dumps(CHANGE_DETAIL).encode("utf-8"))
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, MERGED) == "2"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [],
+        "text",
+        {},
+        {"revisions": []},
+        {"revisions": {}, "current_revision": CURRENT},
+        {"revisions": {MERGED: "2"}},
+        {"revisions": {MERGED: {}}},
+        {"revisions": {MERGED: {"_number": "2"}}},
+        {"revisions": {MERGED: {"_number": 0}}},
+        {"revisions": {MERGED: {"_number": -1}}},
+        {"revisions": {MERGED: {"_number": True}}},
+        {"revisions": {MERGED: {"_number": 2.5}}},
+        {"revisions": {FIRST: {"_number": 1}}, "current_revision": 7},
+    ],
+)
+def test_get_merged_patchset_unusable_document(mocker, document):
+    """A document naming no usable patch set number yields None."""
+    _reply(mocker, _gerrit_json(document))
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, MERGED) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"", b")]}'\n", b")]}'\n{not json", b"<html>login</html>", b"\xff\xfe"],
+)
+def test_get_merged_patchset_unparseable_response(mocker, body):
+    """A response that is not JSON yields None instead of raising."""
+    _reply(mocker, body)
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, MERGED) is None
+
+
+def test_get_merged_patchset_oversized_response(mocker):
+    """A response past the size limit is refused unparsed."""
+    limit = gerrit_to_platform.gerrit._MAX_RESPONSE_BYTES
+    urlopen = _reply(mocker, b" " * (limit + 1))
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, MERGED) is None
+    read = urlopen.return_value.__enter__.return_value.read
+    assert read.call_args[0][0] == limit + 1
+
+
+@pytest.mark.parametrize("code", [401, 403, 404, 500, 503])
+def test_get_merged_patchset_http_error(mocker, code):
+    """An HTTP error yields None instead of raising."""
+    mocker.patch(
+        "gerrit_to_platform.gerrit.urllib.request.urlopen",
+        side_effect=_http_error(code),
+    )
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, MERGED) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError("connection refused"),
+        TimeoutError("timed out"),
+        ConnectionResetError("reset"),
+    ],
+)
+def test_get_merged_patchset_network_error(mocker, error):
+    """A network failure yields None instead of raising."""
+    mocker.patch(
+        "gerrit_to_platform.gerrit.urllib.request.urlopen",
+        side_effect=error,
+    )
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, MERGED) is None
+
+
+def test_get_merged_patchset_bad_url(mocker):
+    """An unparseable change URL makes no request."""
+    urlopen = mocker.patch("gerrit_to_platform.gerrit.urllib.request.urlopen")
+    assert get_merged_patchset("not-a-url", CHANGE_NUMBER, MERGED) is None
+    urlopen.assert_not_called()
+
+
+def test_get_merged_patchset_bad_change_number(mocker):
+    """A non-numeric change number makes no request."""
+    urlopen = mocker.patch("gerrit_to_platform.gerrit.urllib.request.urlopen")
+    assert get_merged_patchset(CHANGE_URL, "12/../3", MERGED) is None
+    urlopen.assert_not_called()
+
+
+def test_get_merged_patchset_ignores_visibility_setting(mocker):
+    """The lookup does not depend on the visibility gate's setting."""
+    mocker.patch(
+        "gerrit_to_platform.gerrit.is_visibility_check_enabled",
+        return_value=False,
+    )
+    _reply(mocker, _gerrit_json(CHANGE_DETAIL))
+    assert get_merged_patchset(CHANGE_URL, CHANGE_NUMBER, MERGED) == "2"
+
+
 def test_module_reference():
     """The module exposes the expected public helpers."""
     assert callable(gerrit_to_platform.gerrit.is_change_readable)
+    assert callable(gerrit_to_platform.gerrit.get_merged_patchset)

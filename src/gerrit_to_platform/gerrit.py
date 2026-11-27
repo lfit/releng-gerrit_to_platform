@@ -7,7 +7,7 @@
 # distribution, and is available at
 # https://opensource.org/licenses/Apache-2.0
 ##############################################################################
-"""Gerrit REST helpers for change visibility checks.
+"""Gerrit REST helpers: change visibility and merged patch set lookup.
 
 The hooks this package handles run server-side with full visibility of
 every change, including private ones.  The platform-side service
@@ -26,8 +26,15 @@ platform-side account and its refs are absent from the mirror.
 The probe fails open: any outcome other than a definitive 404 (network
 error, timeout, unexpected status, unparseable change URL) allows the
 dispatch to proceed, so a Gerrit REST outage can never block CI.
+
+The ``change-merged`` hook has the opposite gap: it passes the merged
+commit but not the number of the patch set that commit belongs to.
+``get_merged_patchset`` reads that number over the same anonymous
+REST API, and likewise never blocks a dispatch: when it cannot tell,
+it returns None and the caller keeps its fallback.
 """
 
+import json
 import re
 import time
 import urllib.error
@@ -48,6 +55,14 @@ REQUEST_TIMEOUT = 10
 # is refused with HTTP 403 by the bot filtering in front of some Gerrit
 # servers, which the probe below would then read as "fail open".
 USER_AGENT = f"gerrit_to_platform/{__version__}"
+
+# Gerrit prefixes every JSON response with this line to defeat XSSI.
+_XSSI_PREFIX = ")]}'"
+
+# Upper bound on a change detail response.  A change's revision list
+# is a few hundred bytes per patch set; anything near this size is not
+# a response worth parsing inside a hook.
+_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 # Matches change URLs of the shape emitted by Gerrit hooks:
 #     https://gerrit.example.org/r/c/example%2Fproject/+/12345
@@ -204,3 +219,122 @@ def is_change_readable(change_url: str, change_number: str) -> bool:
         int((time.monotonic() - started) * 1000),
     )
     return True
+
+
+def _patchset_from_change(change: object, commit: str) -> Optional[str]:
+    """
+    Pick the merged patch set's number out of a change detail document.
+
+    Args:
+        change (object): the parsed ``GET /changes/<number>`` response
+        commit (str): the merged commit, as the hook reported it
+
+    Returns:
+        Optional[str]: the number of the patch set whose revision is
+            ``commit``, else of the change's current revision, else
+            None when the document names neither.
+    """
+    if not isinstance(change, dict):
+        return None
+    revisions = change.get("revisions")
+    if not isinstance(revisions, dict):
+        return None
+
+    for revision in (commit, change.get("current_revision")):
+        entry = revisions.get(revision) if isinstance(revision, str) else None
+        number = entry.get("_number") if isinstance(entry, dict) else None
+        # bool is an int subclass; a patch set number is never one.
+        if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+            return str(number)
+    return None
+
+
+def get_merged_patchset(
+    change_url: str, change_number: str, commit: str
+) -> Optional[str]:
+    """
+    Look up the number of the patch set a merged commit belongs to.
+
+    The ``change-merged`` hook passes the merged commit but no patch
+    set number.  This asks Gerrit, anonymously, for the change's
+    revisions (``GET <base>/changes/<number>?o=ALL_REVISIONS``) and
+    returns the number of the one matching ``commit``.  When no
+    revision matches, it returns the current revision's number: the
+    submit strategies that rewrite the commit (rebase, cherry-pick)
+    record the result as a new patch set, which is then the current
+    one.
+
+    A merged change is always public, so the anonymous request works
+    wherever anonymous REST read access is allowed.  The lookup never
+    raises: a malformed URL or change number, a network error, a
+    timeout, an HTTP error or an unexpected response all return None,
+    so the caller can fall back and the dispatch goes ahead.
+
+    Args:
+        change_url (str): the change URL passed by the Gerrit hook
+        change_number (str): the change number extracted from the URL
+        commit (str): the merged commit SHA passed by the Gerrit hook
+
+    Returns:
+        Optional[str]: the patch set number, or None when it could not
+            be established.
+    """
+    base_url = get_rest_base_url(change_url)
+    if base_url is None:
+        log.warning(
+            "cannot derive REST base url from change_url=%s; merged patch set unknown",
+            change_url,
+        )
+        return None
+
+    if not change_number.isdigit():
+        log.warning(
+            "invalid change_number=%r; merged patch set unknown",
+            change_number,
+        )
+        return None
+
+    url = f"{base_url}/changes/{change_number}?o=ALL_REVISIONS"
+    started = time.monotonic()
+    try:
+        # Scheme is constrained to http(s) by _CHANGE_URL_RE above.
+        with urllib.request.urlopen(  # nosec B310
+            _request(url), timeout=REQUEST_TIMEOUT
+        ) as reply:
+            body = reply.read(_MAX_RESPONSE_BYTES + 1)
+        if len(body) > _MAX_RESPONSE_BYTES:
+            raise ValueError("response exceeds the size limit")
+        text = body.decode("utf-8")
+        if text.startswith(_XSSI_PREFIX):
+            text = text[len(_XSSI_PREFIX) :]
+        patchset = _patchset_from_change(json.loads(text), commit)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        # HTTPError is a URLError; JSONDecodeError and
+        # UnicodeDecodeError are ValueErrors.
+        log.warning(
+            "merged patch set lookup for change_number=%s failed (%s) elapsed_ms=%d",
+            change_number,
+            exc,
+            int((time.monotonic() - started) * 1000),
+        )
+        return None
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if patchset is None:
+        log.warning(
+            "merged patch set lookup for change_number=%s found no "
+            "revision for commit=%s elapsed_ms=%d",
+            change_number,
+            commit,
+            elapsed_ms,
+        )
+        return None
+
+    log.debug(
+        "change_number=%s commit=%s is patchset=%s elapsed_ms=%d",
+        change_number,
+        commit,
+        patchset,
+        elapsed_ms,
+    )
+    return patchset

@@ -337,6 +337,12 @@ triggers them:
   to post status comments instead
 * **Use standard** ``actions/checkout`` — the merged code is already on the
   branch HEAD in the GitHub mirror
+* ``GERRIT_PATCHSET_NUMBER`` is the patch set that merged, and
+  ``GERRIT_PATCHSET_REVISION`` its commit, so a status comment lands on
+  that patch set. The hook does not carry the number: it is read from
+  the Gerrit REST API, and is ``1`` when that lookup fails. A submit
+  strategy that rewrites the commit (rebase, cherry-pick) records the
+  result as a new patch set, which is then the one reported
 * Add a replication delay (``sleep 10s``) before checkout to allow the
   Gerrit replication plugin to sync the merged commit to GitHub
 * Job structure: ``notify`` (comment-only) → ``build-and-publish`` →

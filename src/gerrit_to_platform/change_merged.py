@@ -17,6 +17,7 @@ import typer
 
 from gerrit_to_platform._logging import configure as _configure_logging
 from gerrit_to_platform._logging import get_logger
+from gerrit_to_platform.gerrit import get_merged_patchset
 from gerrit_to_platform.helpers import (
     find_and_dispatch,
     get_change_id,
@@ -70,15 +71,20 @@ def change_merged(
     change_id = get_change_id(change)
     change_number = get_change_number(change_url)
 
-    # Merges are always against the branch and the patchset doesn't matter
-    # Plus, the change-merged hook does not provide it and would require
-    # looping back into the Gerrit API to retrieve
-    patchset = "1"
+    # The change-merged hook passes the merged commit but not its patch
+    # set number, so ask Gerrit which patch set that commit is.  A
+    # workflow reporting back then comments on the patch set that
+    # merged, and can find what verified it.  The lookup never blocks a
+    # dispatch: when Gerrit cannot say, fall back to patch set 1, which
+    # always exists and is what this hook sent before.
+    patchset = get_merged_patchset(change_url, change_number, commit) or "1"
     refspec = f"refs/heads/{branch}"
     log.debug(
-        "event parsed change_number=%s change_id=%s refspec=%s commit=%s newrev=%s",
+        "event parsed change_number=%s change_id=%s patchset=%s refspec=%s "
+        "commit=%s newrev=%s",
         change_number,
         change_id,
+        patchset,
         refspec,
         commit,
         newrev,

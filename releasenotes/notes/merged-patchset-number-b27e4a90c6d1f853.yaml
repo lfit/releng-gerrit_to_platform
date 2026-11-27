@@ -1,0 +1,30 @@
+---
+fixes:
+  - |
+    ``change-merged`` dispatches now carry the number of the patch set
+    that merged in ``GERRIT_PATCHSET_NUMBER``.  The hook sent ``1`` for
+    every merge, because Gerrit's ``change-merged`` hook passes the
+    merged commit but not its patch set.  A merge workflow reporting
+    back with that input therefore commented on patch set 1 of a change
+    that merged at, say, patch set 5, and had no way to tell which
+    patch set's verification applied to the code it was building.
+
+    The number is now read anonymously from the Gerrit REST API
+    (``GET <base>/changes/<number>?o=ALL_REVISIONS``): the patch set
+    whose revision is the merged commit, or the change's current
+    revision when none matches.  A submit strategy that rewrites the
+    commit (rebase, cherry-pick) records the result as a new patch
+    set, and that is the one reported.
+
+    The lookup never blocks a dispatch.  On a network error, a timeout,
+    an HTTP error or an unexpected response the input falls back to
+    ``1``, as before, with a warning in the log.
+upgrade:
+  - |
+    Merge workflows receive a different ``GERRIT_PATCHSET_NUMBER`` than
+    before: the merged patch set, not always ``1``.  Workflows that
+    pass the input to ``gerrit-review-action`` need no change; their
+    comments move to the merged patch set.  Review any workflow that
+    relied on the value being ``1``, for example in a concurrency group
+    or an artefact name.  Gerrit servers without anonymous REST read
+    access keep receiving ``1``.
