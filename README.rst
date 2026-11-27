@@ -99,6 +99,11 @@ allow the dispatch to proceed, so a Gerrit REST outage can never block CI.
 ``change-merged`` events skip the probe because Gerrit refuses to submit
 private changes.
 
+Requests carry a ``gerrit_to_platform/<version>`` ``User-Agent``. A proxy
+or bot filter in front of Gerrit that refuses it answers every probe with
+an error status, which the probe treats as inconclusive: allow that agent
+there, or the gate never skips anything.
+
 On Gerrit servers without anonymous REST read access every change would
 probe as HTTP 404, so operators of such servers must disable the gate with
 ``visibility_check = false`` in the ``[gerrit]`` section (see above).

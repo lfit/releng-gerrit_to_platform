@@ -35,6 +35,7 @@ import urllib.request
 from configparser import Error as ConfigParserError
 from typing import Optional
 
+from gerrit_to_platform import __version__
 from gerrit_to_platform._logging import get_logger
 from gerrit_to_platform.config import get_setting
 
@@ -42,6 +43,11 @@ log = get_logger(__name__)
 
 # Seconds to wait for the Gerrit REST endpoint before failing open.
 REQUEST_TIMEOUT = 10
+
+# Sent with every REST request.  urllib's default ("Python-urllib/3.x")
+# is refused with HTTP 403 by the bot filtering in front of some Gerrit
+# servers, which the probe below would then read as "fail open".
+USER_AGENT = f"gerrit_to_platform/{__version__}"
 
 # Matches change URLs of the shape emitted by Gerrit hooks:
 #     https://gerrit.example.org/r/c/example%2Fproject/+/12345
@@ -102,6 +108,19 @@ def get_rest_base_url(change_url: str) -> Optional[str]:
     return None
 
 
+def _request(url: str) -> urllib.request.Request:
+    """
+    Build an anonymous GET request that identifies this tool.
+
+    Args:
+        url (str): the REST URL to request
+
+    Returns:
+        urllib.request.Request: the request, carrying ``USER_AGENT``
+    """
+    return urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+
+
 def is_change_readable(change_url: str, change_number: str) -> bool:
     """
     Best-effort probe of whether a change is readable platform-side.
@@ -148,7 +167,9 @@ def is_change_readable(change_url: str, change_number: str) -> bool:
     started = time.monotonic()
     try:
         # Scheme is constrained to http(s) by _CHANGE_URL_RE above.
-        with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT):  # nosec B310
+        with urllib.request.urlopen(  # nosec B310
+            _request(url), timeout=REQUEST_TIMEOUT
+        ):
             pass
     except urllib.error.HTTPError as exc:
         elapsed_ms = int((time.monotonic() - started) * 1000)

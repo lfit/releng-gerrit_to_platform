@@ -94,7 +94,26 @@ def test_is_change_readable_visible(mocker):
         return_value=mocker.MagicMock(),
     )
     assert is_change_readable(CHANGE_URL, CHANGE_NUMBER) is True
-    assert urlopen.call_args[0][0] == "https://gerrit.example.org/r/changes/46421"
+    request = urlopen.call_args[0][0]
+    assert request.full_url == "https://gerrit.example.org/r/changes/46421"
+    assert request.get_method() == "GET"
+
+
+def test_is_change_readable_identifies_itself(mocker):
+    """The probe names this tool instead of urllib's default agent."""
+    mocker.patch(
+        "gerrit_to_platform.gerrit.is_visibility_check_enabled",
+        return_value=True,
+    )
+    urlopen = mocker.patch(
+        "gerrit_to_platform.gerrit.urllib.request.urlopen",
+        return_value=mocker.MagicMock(),
+    )
+    is_change_readable(CHANGE_URL, CHANGE_NUMBER)
+    agent = urlopen.call_args[0][0].get_header("User-agent")
+    assert agent == gerrit_to_platform.gerrit.USER_AGENT
+    assert agent.startswith("gerrit_to_platform/")
+    assert "urllib" not in agent.lower()
 
 
 def test_is_change_readable_not_found(mocker):

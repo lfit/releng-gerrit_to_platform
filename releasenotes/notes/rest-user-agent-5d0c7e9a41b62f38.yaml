@@ -1,0 +1,14 @@
+---
+fixes:
+  - |
+    Gerrit REST requests now identify themselves with a
+    ``gerrit_to_platform/<version>`` ``User-Agent``.  The visibility
+    probe added in 0.4.0 used urllib's default (``Python-urllib/3.x``),
+    which the bot filtering in front of some Gerrit servers refuses
+    with HTTP 403.  ``gerrit.onap.org`` answers that agent with 403
+    and any other with the real response (measured from outside the
+    server, 2026-11-27).  Wherever the hook reaches Gerrit through
+    such a front end, every probe was inconclusive and failed open, so
+    private changes were still dispatched.  With the header the server
+    answers the request itself: 200 for a public change, 404 for one
+    the platform cannot read.
