@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "a5918cbc_94fc125a",
+        "filename": "src/gerrit_to_platform/change_merged.py",
+        "patchSetId": 1
+      },
+      "lineNbr": 80,
+      "author": {
+        "id": 29
+      },
+      "writtenOn": "2026-11-28T06:25:09Z",
+      "side": 1,
+      "message": "This call is outside the try block further down, so anything it raises ends the hook before find_and_dispatch, with no log.exception. Either guard it here or move it inside. It would also be better placed after the handler knows there is a workflow to dispatch, so projects with no merge workflow do not pay for a REST call on every merge.",
+      "revId": "781c9d1e1b249428d46754dc529b068b28af089a",
+      "serverId": "f2a2391d-0403-4fa5-b183-4056999a8a09"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "9d17f709_ab096cec",
+        "filename": "src/gerrit_to_platform/gerrit.py",
+        "patchSetId": 1
+      },
+      "lineNbr": 311,
+      "author": {
+        "id": 29
+      },
+      "writtenOn": "2026-11-28T06:25:09Z",
+      "side": 1,
+      "message": "This does not cover everything urlopen and json.loads can raise, so the docstring\u0027s \"never raises\" does not hold. Reproduced locally: a malformed status line gives http.client.BadStatusLine (an HTTPException, not an OSError), and a deeply nested body gives RecursionError. Since the only job of this function is to be optional, I would catch Exception here and log it.",
+      "revId": "781c9d1e1b249428d46754dc529b068b28af089a",
+      "serverId": "f2a2391d-0403-4fa5-b183-4056999a8a09"
+    }
+  ]
+}
